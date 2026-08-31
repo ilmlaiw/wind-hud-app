@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="theme-color" content="#000000">
+    <title>Wind Motion Indicator HUD</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        html, body {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #000;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            -webkit-font-smoothing: antialiased;
+        }
+        
+        #app-container {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            overflow: hidden;
+        }
+        
+        #video-feed {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            z-index: 1;
+        }
+        
+        #hud-canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 2;
+        }
+        
+        #ui-overlay {
+            position: absolute;
+            bottom: 0;
+            left: 0;
+            width: 100%;
+            z-index: 3;
+            padding: 20px;
+            padding-bottom: max(20px, env(safe-area-inset-bottom));
+            background: linear-gradient(to top, rgba(0,0,0,0.8) 0%, rgba(0,0,0,0) 100%);
+        }
+        
+        .hud-text {
+            font-family: 'Courier New', monospace;
+            text-shadow: 0 0 10px rgba(0, 255, 255, 0.8);
+        }
+        
+        .neon-green {
+            color: #00ff88;
+            text-shadow: 0 0 10px rgba(0, 255, 136, 0.8);
+        }
+        
+        .neon-cyan {
+            color: #00ffff;
+            text-shadow: 0 0 10px rgba(0, 255, 255, 0.8);
+        }
+        
+        .control-panel {
+            background: rgba(0, 20, 40, 0.7);
+            border: 1px solid rgba(0, 255, 255, 0.3);
+            border-radius: 12px;
+            padding: 16px;
+            backdrop-filter: blur(10px);
+        }
+        
+        .slider-container {
+            margin: 12px 0;
+        }
+        
+        input[type="range"] {
+            -webkit-appearance: none;
+            width: 100%;
+            height: 6px;
+            border-radius: 3px;
+            background: rgba(0, 255, 255, 0.2);
+            outline: none;
+        }
+        
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            width: 24px;
+            height: 24px;
+            border-radius: 50%;
+            background: #00ffff;
+            cursor: pointer;
+            box-shadow: 0 0 15px rgba(0, 255, 255, 0.8);
+        }
+        
+        .btn {
+            background: rgba(0, 255, 255, 0.1);
+            border: 1px solid #00ffff;
+            color: #00ffff;
+            padding: 12px 24px;
+            border-radius: 8px;
+            font-size: 16px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+        }
+        
+        .btn:active {
+            background: rgba(0, 255, 255, 0.3);
+            transform: scale(0.98);
+        }
+        
+        .btn.active {
+            background: rgba(0, 255, 136, 0.3);
+            border-color: #00ff88;
+            color: #00ff88;
+        }
+        
+        #error-message {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            z-index: 10;
+            background: rgba(255, 0, 0, 0.2);
+            border: 2px solid #ff4444;
+            border-radius: 12px;
+            padding: 24px;
+            text-align: center;
+            display: none;
+        }
+    </style>
+</head>
+<body>
+    <div id="app-container">
+        <video id="video-feed" autoplay playsinline muted></video>
+        <canvas id="hud-canvas"></canvas>
+        
+        <div id="error-message">
+            <h2 class="text-red-400 text-xl mb-2">⚠ Camera Access Denied</h2>
+            <p class="text-white text-sm">Please enable camera permissions in Settings and reload the page.</p>
+        </div>
+        
+        <div id="ui-overlay">
+            <div class="control-panel">
+                <div class="flex items-center justify-between mb-3">
+                    <span class="hud-text neon-cyan text-sm">MOTION SENSITIVITY</span>
+                    <span id="sensitivity-value" class="hud-text neon-green text-sm">50%</span>
+                </div>
+                
+                <div class="slider-container">
+                    <input type="range" id="sensitivity-slider" min="1" max="100" value="50">
+                </div>
+                
+                <div class="flex items-center justify-between mb-3">
+                    <span class="hud-text neon-cyan text-sm">STATUS</span>
+                    <span id="motion-status" class="hud-text neon-green text-sm">CALM</span>
+                </div>
+                
+                <button id="toggle-btn" class="btn w-full">Start Tracking</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // App State
+        const state = {
+            isTracking: false,
+            sensitivity: 50,
+            motionIntensity: 0,
+            lastFrame: null,
+            videoWidth: 0,
+            videoHeight: 0,
+            detectionGrid: [],
+            gridSize: 20
+        };
+
+        // DOM Elements
+        const video = document.getElementById('video-feed');
+        const canvas = document.getElementById('hud-canvas');
+        const ctx = canvas.getContext('2d');
+        const toggleBtn = document.getElementById('toggle-btn');
+        const sensitivitySlider = document.getElementById('sensitivity-slider');
+        const sensitivityValue = document.getElementById('sensitivity-value');
+        const motionStatus = document.getElementById('motion-status');
+        const errorMessage = document.getElementById('error-message');
+
+        // Resize canvas to match viewport
+        function resizeCanvas() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+            state.videoWidth = canvas.width;
+            state.videoHeight = canvas.height;
+        }
+
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        // Initialize camera
+        async function initCamera() {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: {
+                        facingMode: 'environment',
+                        width: { ideal: 1280 },
+                        height: { ideal: 720 }
+                    }
+                });
+                video.srcObject = stream;
+                return true;
+            } catch (error) {
+                console.error('Camera error:', error);
+                errorMessage.style.display = 'block';
+                return false;
+            }
+        }
+
+        // Draw HUD overlay
+        function drawHUD() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // Top status bar
+            ctx.fillStyle = 'rgba(0, 20, 40, 0.8)';
+            ctx.fillRect(0, 0, canvas.width, 60);
+            
+            ctx.strokeStyle = '#00ffff';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(0, 60);
+            ctx.lineTo(canvas.width, 60);
+            ctx.stroke();
+
+            // Status text
+            ctx.fillStyle = '#00ffff';
+            ctx.font = '14px "Courier New", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText('⚡ WIND SENSOR ACTIVE ⚡', canvas.width / 2, 25);
+            
+            ctx.fillStyle = '#00ff88';
+            ctx.font = '10px "Courier New", monospace';
+            ctx.fillText(`SENSITIVITY: ${state.sensitivity}% | MODE: TRACKING`, canvas.width / 2, 45);
+
+            // Corner decorations
+            const cornerSize = 30;
+            ctx.strokeStyle = '#00ffff';
+            ctx.lineWidth = 3;
+            
+            // Top-left
+            ctx.beginPath();
+            ctx.moveTo(10, 70);
+            ctx.lineTo(10, 10);
+            ctx.lineTo(40, 10);
+            ctx.stroke();
+            
+            // Top-right
+            ctx.beginPath();
+            ctx.moveTo(canvas.width - 10, 70);
+            ctx.lineTo(canvas.width - 10, 10);
+            ctx.lineTo(canvas.width - 40, 10);
+            ctx.stroke();
+
+            // Crosshairs
+            ctx.strokeStyle = 'rgba(0, 255, 255, 0.3)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(canvas.width / 2, 0);
+            ctx.lineTo(canvas.width / 2, canvas.height);
+            ctx.moveTo(0, canvas.height / 2);
+            ctx.lineTo(canvas.width, canvas.height / 2);
+            ctx.stroke();
+
+            // Center reticle
+            ctx.strokeStyle = '#00ff88';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(canvas.width / 2, canvas.height / 2, 40, 0, Math.PI * 2);
+            ctx.stroke();
+            
+            ctx.beginPath();
+            ctx.arc(canvas.width / 2, canvas.height / 2, 50, 0, Math.PI * 2);
+            ctx.setLineDash([5, 5]);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            // Motion intensity meter (right side)
+            const meterWidth = 20;
+            const meterHeight = 200;
+            const meterX = canvas.width - 40;
+            const meterY = 100;
+            
+            ctx.fillStyle = 'rgba(0, 20, 40, 0.8)';
+            ctx.fillRect(meterX, meterY, meterWidth, meterHeight);
+            
+            ctx.strokeStyle = '#00ffff';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(meterX, meterY, meterWidth, meterHeight);
+            
+            // Fill based on intensity
+            const fillHeight = (state.motionIntensity / 100) * meterHeight;
+            const gradient = ctx.createLinearGradient(meterX, meterY + meterHeight, meterX, meterY);
+            gradient.addColorStop(0, '#00ff88');
+            gradient.addColorStop(0.5, '#00ffff');
+            gradient.addColorStop(1, '#ff4444');
+            
+            ctx.fillStyle = gradient;
+            ctx.fillRect(meterX, meterY + meterHeight - fillHeight, meterWidth, fillHeight);
+            
+            ctx.fillStyle = '#00ffff';
+            ctx.font = '10px "Courier New", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText('INTENSITY', meterX + meterWidth / 2, meterY - 10);
+            ctx.fillText(`${Math.round(state.motionIntensity)}%`, meterX + meterWidth / 2, meterY + meterHeight + 20);
+
+            // Draw motion detection boxes if tracking
+            if (state.isTracking && state.lastFrame) {
+                drawMotionBoxes();
+            }
+        }
+
+        // Draw motion detection visualization
+        function drawMotionBoxes() {
+            const cols = Math.floor(canvas.width / state.gridSize);
+            const rows = Math.floor(canvas.height / state.gridSize);
+            
+            for (let y = 0; y < rows; y++) {
+                for (let x = 0; x < cols; x++) {
+                    const index = y * cols + x;
+                    if (state.detectionGrid[index] > 0) {
+                        const intensity = state.detectionGrid[index];
+                        const alpha = Math.min(0.8, intensity / 50);
+                        
+                        ctx.fillStyle = `rgba(0, 255, 136, ${alpha})`;
+                        ctx.fillRect(
+                            x * state.gridSize + 1,
+                            y * state.gridSize + 1,
+                            state.gridSize - 2,
+                            state.gridSize - 2
+                        );
+                        
+                        // Draw directional arrow for high intensity
+                        if (intensity > 30) {
+                            ctx.strokeStyle = '#00ffff';
+                            ctx.lineWidth = 2;
+                            ctx.beginPath();
+                            const centerX = x * state.gridSize + state.gridSize / 2;
+                            const centerY = y * state.gridSize + state.gridSize / 2;
+                            ctx.moveTo(centerX - 5, centerY);
+                            ctx.lineTo(centerX + 5, centerY);
+                            ctx.moveTo(centerX, centerY - 5);
+                            ctx.lineTo(centerX, centerY + 5);
+                            ctx.stroke();
+                        }
+                    }
+                }
+            }
+        }
+
+        // Motion detection algorithm
+        function detectMotion(currentFrame) {
+            if (!state.lastFrame) {
+                state.lastFrame = currentFrame;
+                return;
+            }
+
+            const cols = Math.floor(canvas.width / state.gridSize);
+            const rows = Math.floor(canvas.height / state.gridSize);
+            state.detectionGrid = new Array(cols * rows).fill(0);
+
+            let totalMotion = 0;
+            const threshold = Math.max(10, 100 - state.sensitivity * 0.8);
+
+            for (let y = 0; y < rows; y++) {
+                for (let x = 0; x < cols; x++) {
+                    const gridIndex = y * cols + x;
+                    let pixelDiff = 0;
+                    let sampleCount = 0;
+
+                    // Sample pixels in this grid cell
+                    for (let gy = 0; gy < state.gridSize; gy += 4) {
+                        for (let gx = 0; gx < state.gridSize; gx += 4) {
+                            const px = x * state.gridSize + gx;
+                            const py = y * state.gridSize + gy;
+                            const pixelIndex = (py * canvas.width + px) * 4;
+
+                            if (pixelIndex + 3 < currentFrame.length) {
+                                const r1 = currentFrame[pixelIndex];
+                                const g1 = currentFrame[pixelIndex + 1];
+                                const b1 = currentFrame[pixelIndex + 2];
+                                
+                                const r2 = state.lastFrame[pixelIndex];
+                                const g2 = state.lastFrame[pixelIndex + 1];
+                                const b2 = state.lastFrame[pixelIndex + 2];
+
+                                const diff = Math.abs(r1 - r2) + Math.abs(g1 - g2) + Math.abs(b1 - b2);
+                                pixelDiff += diff;
+                                sampleCount++;
+                            }
+                        }
+                    }
+
+                    if (sampleCount > 0) {
+                        const avgDiff = pixelDiff / sampleCount;
+                        if (avgDiff > threshold) {
+                            state.detectionGrid[gridIndex] = Math.min(100, avgDiff / 3);
+                            totalMotion += state.detectionGrid[gridIndex];
+                        }
+                    }
+                }
+            }
+
+            // Calculate overall motion intensity
+            const maxPossibleMotion = cols * rows * 100;
+            state.motionIntensity = maxPossibleMotion > 0 ? (totalMotion / maxPossibleMotion) * 100 : 0;
+            
+            // Update status text
+            updateMotionStatus();
+
+            state.lastFrame = currentFrame;
+        }
+
+        // Update motion status display
+        function updateMotionStatus() {
+            let status, color;
+            
+            if (state.motionIntensity < 5) {
+                status = 'CALM';
+                color = '#00ff88';
+            } else if (state.motionIntensity < 20) {
+                status = 'LIGHT BREEZE';
+                color = '#88ff00';
+            } else if (state.motionIntensity < 40) {
+                status = 'BREEZY';
+                color = '#ffff00';
+            } else if (state.motionIntensity < 60) {
+                status = 'GUSTY';
+                color = '#ffaa00';
+            } else {
+                status = 'STRONG GUSTS!';
+                color = '#ff4444';
+            }
+            
+            motionStatus.textContent = status;
+            motionStatus.style.color = color;
+            motionStatus.style.textShadow = `0 0 10px ${color}`;
+        }
+
+        // Main tracking loop
+        function trackingLoop() {
+            if (!state.isTracking) return;
+
+            // Create temporary canvas to extract frame data
+            const tempCanvas = document.createElement('canvas');
+            tempCanvas.width = canvas.width;
+            tempCanvas.height = canvas.height;
+            const tempCtx = tempCanvas.getContext('2d');
+            tempCtx.drawImage(video, 0, 0, canvas.width, canvas.height);
+            
+            const frameData = tempCtx.getImageData(0, 0, canvas.width, canvas.height).data;
+            
+            detectMotion(frameData);
+            drawHUD();
+            
+            requestAnimationFrame(trackingLoop);
+        }
+
+        // Toggle tracking
+        function toggleTracking() {
+            state.isTracking = !state.isTracking;
+            
+            if (state.isTracking) {
+                toggleBtn.textContent = 'Stop Tracking';
+                toggleBtn.classList.add('active');
+                state.lastFrame = null;
+                trackingLoop();
+            } else {
+                toggleBtn.textContent = 'Start Tracking';
+                toggleBtn.classList.remove('active');
+                state.motionIntensity = 0;
+                updateMotionStatus();
+                drawHUD();
+            }
+        }
+
+        // Event listeners
+        toggleBtn.addEventListener('click', toggleTracking);
+
+        sensitivitySlider.addEventListener('input', (e) => {
+            state.sensitivity = parseInt(e.target.value);
+            sensitivityValue.textContent = `${state.sensitivity}%`;
+        });
+
+        // Initialize app
+        async function init() {
+            await initCamera();
+            drawHUD();
+            
+            // Redraw HUD periodically when not tracking
+            setInterval(() => {
+                if (!state.isTracking) {
+                    drawHUD();
+                }
+            }, 1000);
+        }
+
+        // Start app when page loads
+        window.addEventListener('load', init);
+    </script>
+</body>
+</html>
